@@ -99,3 +99,9 @@ details.ratings label { margin-top: 8px; font-weight: 400; }
 input:disabled { opacity: .6; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* Windows contrast themes drop backgrounds and shadows: mark the chosen button, keep drawings made of backgrounds. */
+@media (forced-colors: active) {
+  button[aria-current="true"], button[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -3px; }
+  .bar, .bar i { forced-color-adjust: none; }
+}
