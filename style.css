@@ -103,5 +103,9 @@ input:disabled { opacity: .6; }
 /* Windows contrast themes drop backgrounds and shadows: mark the chosen button, keep drawings made of backgrounds. */
 @media (forced-colors: active) {
   button[aria-current="true"], button[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -3px; }
+  svg .tick, svg .axis { fill: CanvasText; }
+  svg .line { stroke: CanvasText; }
+  svg .pt circle { fill: CanvasText; stroke: Canvas; }
+  .row.pick { border: 3px solid Highlight; }
   .bar, .bar i { forced-color-adjust: none; }
 }
