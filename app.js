@@ -34,6 +34,7 @@ function state() {
   $('#sheet-status').textContent = !sh.lines ? ''
     : !listed ? 'Three names or more make a tournament.'
     : (ratings ? `${listed} players, rated from ${ratings[0].r} to ${ratings[listed - 1].r}. The strongest is at the top of the sheet.` : `${listed} players.`)
+      + ' The sheet now sets the number of players above.'
       + (sh.lines > 64 ? ' Only the first 64 lines are used.' : '')
       + (sh.rated && !ratings ? ` ${sh.rated} of ${sh.lines} lines end in a rating; ratings count once every line has one.` : '');
   inputs.n.disabled = !!listed; inputs.p.disabled = !!ratings;
@@ -46,9 +47,9 @@ function state() {
   }
   const n = listed || Math.max(3, Math.min(64, Math.round(+inputs.n.value || 16)));
   const tablesRaw = Math.round(+inputs.tables.value);
-  const tables = tablesRaw >= 1 ? tablesRaw : Math.floor(n / 2);
-  const mins = Math.max(1, +inputs.mins.value || 20);
-  const hours = inputs.hours.value === '' ? null : Math.max(0, +inputs.hours.value);
+  const tables = tablesRaw >= 1 ? Math.min(64, tablesRaw) : Math.floor(n / 2);
+  const mins = Math.min(600, Math.max(1, +inputs.mins.value || 20));
+  const hours = inputs.hours.value === '' ? null : Math.min(200, Math.max(0, +inputs.hours.value));
   const bestOf = [1, 3, 5].includes(+inputs.bestof.value) ? +inputs.bestof.value : 1;
   return { n, p, draw: +inputs.draw.value, seeding: inputs.seeding.value, tables, mins, hours, ratings, bestOf, names: listed ? sh.players : null };
 }
@@ -233,9 +234,9 @@ function wireClose(c) {
   c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
   c.addEventListener('keydown', e => {
     const s = step() / 60, h = lastState.hours ?? axis / 60;
-    const to = { ArrowRight: h + s, ArrowUp: h + s, ArrowLeft: Math.max(0, h - s), ArrowDown: Math.max(0, h - s) }[e.key];
+    const to = { ArrowRight: h + s, ArrowUp: h + s, ArrowLeft: Math.max(0, h - s), ArrowDown: Math.max(0, h - s), PageUp: h + 4 * s, PageDown: Math.max(0, h - 4 * s), Home: 0, End: null }[e.key];
     if (to === undefined) return;
-    e.preventDefault(); setHours(Math.min(200, to)); now();
+    e.preventDefault(); setHours(to === null ? null : Math.min(200, to)); now();
   });
 }
 
@@ -364,7 +365,7 @@ function drawSwiss() {
   if (swissData.length) {
     svg.append(mk('path', { d: swissData.map((d, i) => `${i ? 'L' : 'M'}${x(d.k)},${y(d.p)}`).join(''), class: 'line' }));
     for (const d of swissData) {
-      const g = mk('g', { class: 'pt', tabindex: 0 });
+      const g = mk('g', { class: 'pt', tabindex: 0, role: 'img', 'aria-label': `${d.k} round${d.k > 1 ? 's' : ''}: the best player wins ${pct(d.p)}` });
       g.append(mk('circle', { cx: x(d.k), cy: y(d.p), r: 4.5 }));
       g.append(mk('circle', { cx: x(d.k), cy: y(d.p), r: 14, class: 'hit' }));
       const tip = mk('title', {}); tip.textContent = `${d.k} round${d.k > 1 ? 's' : ''}: the best player wins ${pct(d.p)}`; g.append(tip);
@@ -525,6 +526,9 @@ function now() {
 }
 function changed() { clearTimeout(timer); timer = setTimeout(now, 200); }
 for (const inp of Object.values(inputs)) inp.addEventListener('input', changed);
+// Once a field is left, it shows the number that is used.
+const used = { n: st => st.n, tables: st => (inputs.tables.value === '' ? '' : st.tables), mins: st => st.mins, hours: st => (st.hours === null ? '' : st.hours) };
+for (const k of Object.keys(used)) inputs[k].addEventListener('change', () => { now(); inputs[k].value = used[k](lastState); writeHash(lastState); });
 $('#sheet').addEventListener('input', changed);
 $('#sched-kind').addEventListener('change', () => { schedTouched = true; renderSchedule(); });
 $('#hat').addEventListener('click', () => { drawn(lastState, sheetNames(lastState), true); renderSchedule(); });

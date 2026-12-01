@@ -137,9 +137,10 @@ body { font-size: 1.1875rem; }
 .ticks span { position: absolute; top: 100%; transform: translateX(-50%); font: 500 .8rem/1 var(--sans); color: #c5d6ca; padding-top: 10px; white-space: nowrap; }
 .ticks span::before { content: ""; position: absolute; left: 50%; top: 0; height: 6px; border-left: 1px solid rgba(246,238,218,.5); }
 .after { position: absolute; top: -6px; bottom: 0; right: -66px; background: rgba(4,14,11,.36); border-radius: 0 8px 8px 0; z-index: 0; }
-.close { position: absolute; top: -6px; bottom: -46px; width: 28px; margin-left: -14px; pointer-events: auto; cursor: ew-resize; touch-action: none; z-index: 3; border-radius: 6px; }
+.close { position: absolute; top: -6px; bottom: -46px; width: 28px; margin-left: -14px; pointer-events: none; z-index: 3; border-radius: 6px; }
 .close::before { content: ""; position: absolute; left: 13px; top: 0; bottom: 20px; border-left: 2px dashed var(--gilt); }
-.close span { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 650 .82rem/1 var(--sans); color: #1f2430; background: var(--gilt); border-radius: 5px; padding: 5px 9px; }
+.close span::before { content: ""; position: absolute; inset: -8px -10px -12px; }
+.close span { pointer-events: auto; cursor: ew-resize; touch-action: none; user-select: none; -webkit-user-select: none; min-height: 24px; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 650 .82rem/1 var(--sans); color: #1f2430; background: var(--gilt); border-radius: 5px; padding: 6px 10px; }
 .close.right span { left: auto; right: 0; transform: none; } .close.lefty span { left: 0; transform: none; }
 .close.open::before { border-left-style: dotted; opacity: .5; }
 .close.held span { background: #fff; }

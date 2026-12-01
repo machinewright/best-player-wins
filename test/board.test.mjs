@@ -23,11 +23,11 @@ test('sheet: names, ratings only when every line has one', () => {
   assert.equal(readSheet(' \n').lines, 0);
 });
 
-test('axis: the closing time and the quickest format are always on it', () => {
+test('axis: the closing time (or a stretch after the longest) and the quickest format are always on it', () => {
   for (const q of [10, 80, 400]) for (const l of [q, q * 3, q * 60]) for (const c of [null, 0, 5, 60, 180, 600, 12000]) {
     const a = axisFor([l, q], c);
-    assert.ok(a >= q, `${q} ${l} ${c} ${a}`); if (c) assert.ok(a >= c * 1.1, `${q} ${l} ${c} ${a}`);
-    assert.ok(a <= Math.max(l * 1.05, (c || 0) * 1.16, 1), 'no empty stretch');
+    assert.ok(a >= q, `${q} ${l} ${c} ${a}`); if (c) assert.ok(a >= Math.min(c * 1.1, l * 1.29), `${q} ${l} ${c} ${a}`);
+    assert.ok(a <= Math.max(l * 1.05, (c || 0) * 1.16, 1), 'no empty stretch'); assert.ok(a <= Math.max(l * 1.31, 1), 'the longest fills most of it');
     assert.ok(a <= Math.max(q * 8, (c || 0) * 1.7 + 1, q * 1.21), 'the quickest stays visible');
     const t = ticksFor(a); assert.ok(t.length <= 7 && t.every(x => x > 0 && x <= a)); if (a >= 60) assert.ok(t.length >= 1);
   }

@@ -21,11 +21,12 @@ export function readSheet(text) {
   return { lines: all.length, rated, players: rows.map(x => x.line), ratings: null };
 }
 
-// How many minutes the ribbons' axis shows: room around the closing time, but never so long that the short formats vanish.
+// How many minutes the ribbons' axis shows: room around the closing time (unless it is long after the longest format),
+// but never so long that the short formats vanish.
 export function axisFor(minutes, closing) {
   const quick = Math.min(...minutes), long = Math.max(...minutes);
   const want = closing === null ? Math.min(long * 1.04, quick * 8) : Math.min(long * 1.04, Math.max(closing * 1.7, quick * 1.2));
-  return Math.max(want, closing === null ? 0 : closing * 1.15, 1);
+  return Math.max(want, closing === null ? 0 : Math.min(closing * 1.15, long * 1.3), 1);
 }
 // Round tick marks (in minutes), at most `most` of them.
 export function ticksFor(axis, most = 7) {

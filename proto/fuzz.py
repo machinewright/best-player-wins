@@ -40,24 +40,24 @@ with sync_playwright() as p:
                 v=None
                 if a in('n','tables','hours','mins'):
                     v=R.choice({'n':['3','5','7','11','16','24','','64','2','99'],'tables':['','1','3','8','0'],'hours':['','1','2.5','3','8','0','1000'],'mins':['5','20','45','','7.5']}[a])
-                    if g.is_enabled('#'+a): g.fill('#'+a,v)
+                    if g.is_enabled('#'+a): g.fill('#'+a,v); R.random()<.5 and g.evaluate("document.activeElement.blur()")
                 elif a in('bestof','draw','seeding'): v=R.choice({'bestof':'1 3 5','draw':'0 0.1 0.33','seeding':'none rough exact'}[a].split()); g.select_option('#'+a,v)
                 elif a=='p':
                     if g.is_enabled('#p'): v=str(R.randint(55,99)); g.evaluate("v=>{const e=document.querySelector('#p');e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}))}",v)
                 elif a=='sheet':
                     k=R.choice([0,2,3,9,13,20,70]); rated=R.random()<.4
                     v='\n'.join(f'<b>N{i}</b>'+(f' {2000-13*i}' if rated else '') for i in range(k)); g.fill('#sheet',v); v=(k,rated)
-                elif a=='lane': L=g.locator('.lane'); v=R.randrange(L.count()); L.nth(v).click(position=dict(x=8,y=8))
+                elif a=='lane': L=g.locator('.lane'); v=R.randrange(L.count()); L.nth(v).click(position=dict(x=R.uniform(6,200),y=R.uniform(6,70)))
                 elif a=='close':
-                    q=g.locator('#close'); q.scroll_into_view_if_needed(); bb=q.bounding_box(); rr=g.locator('.rail').bounding_box(); v=R.uniform(0,1.1)
-                    g.mouse.move(bb['x']+14,bb['y']+bb['height']/2); g.mouse.down(); g.mouse.move(rr['x']+rr['width']*v/2,bb['y']+30); g.mouse.move(rr['x']+rr['width']*v,bb['y']+40); g.mouse.up()
-                elif a=='key': v=R.choice(['ArrowLeft','ArrowRight']); g.focus('#close'); g.keyboard.press(v)
+                    q=g.locator('#close span'); q.scroll_into_view_if_needed(); bb=q.bounding_box(); rr=g.locator('.rail').bounding_box(); v=R.uniform(0,1.1)
+                    g.mouse.move(bb['x']+bb['width']/2,bb['y']+bb['height']/2); g.mouse.down(); g.mouse.move(rr['x']+rr['width']*v/2,bb['y']+30); g.mouse.move(rr['x']+rr['width']*v,bb['y']+40); g.mouse.up()
+                elif a=='key': v=R.choice(['ArrowLeft','ArrowRight','Home','End','PageUp']); g.focus('#close'); g.keyboard.press(v)
                 elif a=='more': g.click('#more')
                 elif a=='sched': v=R.choice('rr ko sw de gr'.split()); g.select_option('#sched-kind',v)
                 elif a=='hat' and g.is_visible('#hat'): g.click('#hat')
                 log.append((a,v))
-            g.wait_for_timeout(260)
-            try: g.wait_for_function("!/Playing/.test(document.querySelector('#takeaway').textContent)",timeout=90000)
+            g.wait_for_timeout(700)
+            try: g.wait_for_function("!/Playing/.test(document.querySelector('#takeaway').textContent)&&[...document.querySelectorAll('.rosette')].every(x=>x.textContent)",timeout=90000)
             except Exception: fail('never settled'); break
             g.wait_for_timeout(350)
             S=g.evaluate("""()=>({hash:location.hash,n:document.querySelector('#n').value,take:document.querySelector('#takeaway').textContent,over:document.documentElement.scrollWidth-innerWidth,
@@ -69,7 +69,7 @@ with sync_playwright() as p:
               sched:document.querySelector('#schedule').textContent, first:[...document.querySelectorAll('.bracket section:first-child li:not(.bye) span')].map(x=>x.textContent), tags:document.querySelectorAll('#schedule b,#champions b').length})""")
             checks+=1
             n=max(3,min(64,round(float(S['n'] or 16) or 16))); t=round(float(S['t'] or 0)); t=t if t>=1 else n//2; m=max(1,float(S['m'] or 20) or 20); k=int(S['k'])
-            hrs=None if S['h']=='' else float(S['h'])
+            hrs=None if S['h']=='' else min(200,float(S['h']))
             lines=[x for x in S['sheet'].split('\n') if x.strip()]
             if len(lines)>=3 and n!=min(64,len(lines)): fail('player count vs sheet')
             if S['over']>0: fail('overflow %d'%S['over'])
@@ -114,8 +114,8 @@ with sync_playwright() as p:
                     if got!=want: fail(('bracket',got,want))
                 elif len(S['first'])!=len(want) or any(re.search(r'\(\d+\)$',x) for x in S['first']): fail(('drawn bracket',S['first']))
         # a drag moves the closing time to where it was dropped; a reload keeps it
-        hb=g.evaluate("document.querySelector('#hours').value"); q=g.locator('#close'); q.scroll_into_view_if_needed(); g.wait_for_timeout(300); bb=q.bounding_box(); rr=g.locator('.rail').bounding_box(); ax=[l for l in S['lanes'] if 5<float(l['w'][:-1])<99]
-        g.mouse.move(bb['x']+14,bb['y']+bb['height']/2); g.mouse.down(); g.mouse.move(rr['x']+rr['width']*.6,bb['y']+30)
+        hb=g.evaluate("document.querySelector('#hours').value"); q=g.locator('#close span'); q.scroll_into_view_if_needed(); g.wait_for_timeout(300); bb=q.bounding_box(); rr=g.locator('.rail').bounding_box(); ax=[l for l in S['lanes'] if 5<float(l['w'][:-1])<99]
+        g.mouse.move(bb['x']+bb['width']/2,bb['y']+bb['height']/2); g.mouse.down(); g.mouse.move(rr['x']+rr['width']*.6,bb['y']+30)
         dim=g.evaluate("[...document.querySelectorAll('.lane')].map(l=>[l.querySelector('.ltime').textContent,l.classList.contains('nofit')])"); hd=float(g.evaluate("document.querySelector('#hours').value") or -1)
         for tx,nf in dim:
             if hd<0 or abs(to_min(tx)-hd*60)>1 and nf!=(to_min(tx)>hd*60): fail(('while dragging',tx,nf,hd))
