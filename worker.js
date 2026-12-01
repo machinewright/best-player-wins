@@ -11,7 +11,7 @@ self.onmessage = async e => {
   for (const f of job.formats) {
     await yieldNow(); if (current !== job.id) return;
     const r = S.evaluate(FN[f.fn], job.n, { ...f.opts, seeded }, { sigma, field, drawRate: job.draw, runs: job.runs, seed: 7, bestOf: job.bestOf });
-    self.postMessage({ id: job.id, type: 'format', key: f.key, r: { pBest: r.pBest, seBest: r.seBest, pTop3: r.pTop3, minGames: r.minGames, avgGames: r.avgGames } });
+    self.postMessage({ id: job.id, type: 'format', key: f.key, r: { pBest: r.pBest, seBest: r.seBest, pTop3: r.pTop3, minGames: r.minGames, avgGames: r.avgGames, winners: r.winners } });
   }
   const swiss = [];
   for (let k = job.swissMin; k <= job.swissMax; k++) {

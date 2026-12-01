@@ -1,4 +1,5 @@
 import { roundShape, slotsNeeded, circleSchedule, bracketOrder, deBracket, snakeGroups, crossDraw } from './src/sim.js';
+import { readSheet, axisFor, ticksFor, page, tally, PEOPLE } from './src/board.js';
 
 const $ = s => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -13,6 +14,7 @@ const pct = x => `${Math.round(100 * x)}%`;
 const inputs = { n: $('#n'), p: $('#p'), draw: $('#draw'), seeding: $('#seeding'), tables: $('#tables'), mins: $('#mins'), bestof: $('#bestof'), hours: $('#hours') };
 function readHash() {
   const h = new URLSearchParams(location.hash.slice(1));
+  if ([...h.keys()].some(k => k in inputs)) inputs.hours.value = ''; // in a link, no hours means no limit
   for (const [k, inp] of Object.entries(inputs)) {
     if (!h.has(k)) continue;
     const v = h.get(k);
@@ -26,36 +28,29 @@ function writeHash(st) {
   for (const k of Object.keys(inputs)) if (inputs[k].value !== '') h.set(k, inputs[k].value);
   history.replaceState(null, '', '#' + h.toString());
 }
-// Pasted ratings: one player per line, an optional name and an Elo-style rating. Returns strongest first, or null.
-function parseRatings() {
-  const rows = [];
-  for (const line of $('#ratings').value.split('\n')) {
-    const m = /^\s*(.*?)[\s,;:\t]*(\d{1,4}(?:\.\d+)?)\s*$/.exec(line);
-    if (m) rows.push({ name: m[1].trim(), r: +m[2] });
-  }
-  if (rows.length < 3) return { rows: null, count: rows.length };
-  return { rows: rows.slice(0, 64).sort((a, b) => b.r - a.r), count: rows.length };
-}
 function state() {
-  const pr = parseRatings();
-  const ratings = pr.rows;
-  $('#ratings-status').textContent = !$('#ratings').value.trim() ? ''
-    : ratings ? `Using ${ratings.length} ratings, from ${ratings[0].r} to ${ratings[ratings.length - 1].r}${pr.count > 64 ? ' (only the first 64 lines)' : ''}. The player count and the slider above now follow your list; clear this box to go back.`
-    : 'Paste at least three ratings, one per line.';
-  inputs.n.disabled = inputs.p.disabled = !!ratings;
+  const sh = readSheet($('#sheet').value);
+  const ratings = sh.ratings, listed = sh.players.length >= 3 ? sh.players.length : 0;
+  $('#sheet-status').textContent = !sh.lines ? ''
+    : !listed ? 'Three names or more make a tournament.'
+    : (ratings ? `${listed} players, rated from ${ratings[0].r} to ${ratings[listed - 1].r}. The strongest is at the top of the sheet.` : `${listed} players.`)
+      + (sh.lines > 64 ? ' Only the first 64 lines are used.' : '')
+      + (sh.rated && !ratings ? ` ${sh.rated} of ${sh.lines} lines end in a rating; ratings count once every line has one.` : '');
+  inputs.n.disabled = !!listed; inputs.p.disabled = !!ratings;
+  if (listed) inputs.n.value = listed;
+  let p = (+inputs.p.value) / 100;
   if (ratings) {
-    inputs.n.value = ratings.length;
     const mid = (ratings.length - 1) / 2, rm = (ratings[Math.floor(mid)].r + ratings[Math.ceil(mid)].r) / 2;
-    inputs.p.value = Math.round(100 / (1 + 10 ** (-(ratings[0].r - rm) / 400)));
+    p = 1 / (1 + 10 ** (-(ratings[0].r - rm) / 400));
+    inputs.p.value = Math.round(100 * p);
   }
-  const n = ratings ? ratings.length : Math.max(3, Math.min(64, Math.round(+inputs.n.value || 16)));
-  const p = ratings ? 1 / (1 + 10 ** (-(ratings[0].r - (ratings[Math.floor((n - 1) / 2)].r + ratings[Math.ceil((n - 1) / 2)].r) / 2) / 400)) : (+inputs.p.value) / 100;
+  const n = listed || Math.max(3, Math.min(64, Math.round(+inputs.n.value || 16)));
   const tablesRaw = Math.round(+inputs.tables.value);
   const tables = tablesRaw >= 1 ? tablesRaw : Math.floor(n / 2);
   const mins = Math.max(1, +inputs.mins.value || 20);
   const hours = inputs.hours.value === '' ? null : Math.max(0, +inputs.hours.value);
   const bestOf = [1, 3, 5].includes(+inputs.bestof.value) ? +inputs.bestof.value : 1;
-  return { n, p, draw: +inputs.draw.value, seeding: inputs.seeding.value, tables, mins, hours, ratings, bestOf };
+  return { n, p, draw: +inputs.draw.value, seeding: inputs.seeding.value, tables, mins, hours, ratings, bestOf, names: listed ? sh.players : null };
 }
 
 function feel(p) {
@@ -104,101 +99,234 @@ function hm(min) {
   return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`;
 }
 
-// ---------- results ----------
+// ---------- the evening and the board ----------
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-let jobId = 0, rows = new Map(), lastState = null, lastFormats = [];
+let jobId = 0, rows = new Map(), lastState = null, lastFormats = [], axis = 1;
+let chosen = null, pick = null, sixty = 0;   // chosen: the visitor's ribbon; pick: the page's
+const results = new Map();                    // by format key, for the settings on screen
+const cache = new Map();                      // by settings and format, so moving the closing time costs nothing
+const swissCache = new Map();
+const settings = st => JSON.stringify([st.n, st.p, st.draw, st.seeding, st.bestOf, st.ratings && st.ratings.map(x => x.r)]);
+const cacheKey = (st, f) => settings(st) + f.fn + JSON.stringify(f.opts);
+const current = () => lastFormats.find(f => f.key === chosen) || lastFormats.find(f => f.key === pick) || null;
+const unit = (f, n) => (f.bestOf > 1 ? (n === 1 ? 'match' : 'matches') : (n === 1 ? 'game' : 'games'));
+const closing = st => (st.hours === null ? null : st.hours * 60);
 
 function render(st) {
   lastState = st;
-  $('#p-out').textContent = `${Math.round(st.p * 100)}%`;
-  $('#p-feel').textContent = feel(st.p);
+  $('#p-out').textContent = pct(st.p);
+  $('#p-feel').textContent = feel(st.p).replace(/^./, c => c.toUpperCase()) + '.';
   $('#tables').placeholder = String(Math.floor(st.n / 2));
-  const fmts = formatsFor(st);
-  lastFormats = fmts;
-  $('#chance').textContent = `Drawing a name from a hat, your best player would win ${pct(1 / st.n)} of the time. A tournament should do much better than that.`;
-  const list = $('#results'); list.textContent = '';
-  rows = new Map();
-  for (const f of fmts) {
-    const bar = el('div', { class: 'bar' }, el('i'));
-    const big = el('span', { class: 'big', text: '…' }), err = el('span', { class: 'err' });
-    const row = el('li', { class: 'row' + (f.fits ? '' : ' nofit') },
-      el('div', { class: 'head' }, el('strong', { text: f.name }), el('span', {}, big, err)),
-      bar,
-      el('p', { class: 'what', text: f.what }),
-      el('p', { class: 'facts' }));
-    row.querySelector('.facts').textContent = factsLine(f, null, st);
-    rows.set(f.key, { row, bar, big, err, f });
-    list.append(row);
-  }
-  $('#takeaway').textContent = 'Playing each format a few thousand times…';
+  for (const s of document.querySelectorAll('.say select')) fitSelect(s);
+  lastFormats = formatsFor(st);
+  results.clear();
+  for (const f of lastFormats) { const r = cache.get(cacheKey(st, f)); if (r) results.set(f.key, r); }
+  axis = axisFor(lastFormats.map(f => f.minutes), closing(st));
+  buildRibbons(st);
   jobId++;
-  const { lo: swissMin, hi: swissMax } = swissRange(st.n);
+  const todo = lastFormats.filter(f => !results.has(f.key)), sk = settings(st), known = swissCache.get(sk);
+  swissData = known || [];
+  settle(); drawSwiss();
+  if (!todo.length && known) { renderSchedule(); return; }
+  const { lo, hi } = swissRange(st.n);
   worker.postMessage({ id: jobId, n: st.n, p: st.p, draw: st.draw, seeding: st.seeding, bestOf: st.bestOf, runs: 4000, ratings: st.ratings ? st.ratings.map(x => x.r) : null,
-    formats: fmts.map(({ key, fn, opts }) => ({ key, fn, opts })), swissMin, swissMax });
-  swissData = []; drawSwiss();
+    formats: todo.map(({ key, fn, opts }) => ({ key, fn, opts })), swissMin: known ? 1 : lo, swissMax: known ? 0 : hi });
   renderSchedule();
 }
 
-function factsLine(f, r, st) {
-  const parts = [];
-  if (r) parts.push(`A top-3 player wins ${pct(r.pTop3)}.`);
-  const unit = f.bestOf > 1 ? 'match' : 'game';
-  if (f.fn === 'knockout') parts.push(`Every first-round loser plays only one ${unit}.`);
-  else if (r) parts.push(`Every player gets at least ${r.minGames} ${unit}${r.minGames === 1 ? '' : (unit === 'match' ? 'es' : 's')}.`);
-  parts.push(`${f.games} ${unit}${unit === 'match' ? 'es' : 's'}${f.fn === 'doubleElim' ? ' at most' : ''} in ${f.rounds} rounds: about ${hm(f.minutes)} on ${st.tables} table${st.tables === 1 ? '' : 's'}${f.fits ? '' : ', more than the time you have'}.`);
-  return parts.join(' ');
-}
-
-const results = new Map();
 worker.onmessage = e => {
   const m = e.data; if (m.id !== jobId) return;
   if (m.type === 'format') {
-    const R = rows.get(m.key); if (!R) return;
+    const f = lastFormats.find(x => x.key === m.key); if (!f) return;
+    if (cache.size > 300) cache.clear();
+    cache.set(cacheKey(lastState, f), m.r);
     results.set(m.key, m.r);
-    R.big.textContent = pct(m.r.pBest);
-    R.err.textContent = `±${Math.max(1, Math.round(200 * m.r.seBest))}`;
-    R.err.title = 'margin of error (95%) from 4,000 simulated tournaments, in percentage points';
-    R.bar.firstChild.style.width = (100 * m.r.pBest) + '%';
-    R.bar.setAttribute('role', 'img');
-    R.bar.setAttribute('aria-label', `${R.f.name}: the best player wins ${pct(m.r.pBest)}`);
-    R.row.querySelector('.facts').textContent = factsLine(R.f, m.r, lastState);
-    if ([...rows.keys()].every(k => results.has(k) && rows.get(k))) takeaway();
-  } else if (m.type === 'swiss') { swissData = m.swiss; drawSwiss(); }
+    settle();
+  } else if (m.type === 'swiss') {
+    swissData = m.swiss; drawSwiss();
+    const { lo, hi } = swissRange(lastState.n);
+    if (m.swiss.length === hi - lo + 1) swissCache.set(settings(lastState), m.swiss);
+  }
 };
 
-function takeaway() {
-  const st = lastState;
-  const got = lastFormats.map(f => ({ f, r: results.get(f.key) })).filter(x => x.r);
-  if (got.length < lastFormats.length) return;
-  const ko = got.find(x => x.f.key === 'ko');
-  const ok = got.filter(x => x.f.fits);
-  const best = ok.slice().sort((a, b) => b.r.pBest - a.r.pBest)[0];
-  if (!ok.length) {
-    const quick = got.slice().sort((a, b) => a.f.minutes - b.f.minutes)[0];
-    $('#takeaway').textContent = `None of these fits in ${hm(st.hours * 60)} with ${st.tables} table${st.tables === 1 ? '' : 's'}. The quickest, ${quick.f.say}, needs about ${hm(quick.f.minutes)}; more tables or shorter games would help.`;
-    rows.forEach(R => R.row.classList.remove('pick'));
-    return;
+// A select as wide as what is chosen, so the sentence reads like one.
+const pen = document.createElement('canvas').getContext('2d');
+function fitSelect(s) {
+  const cs = getComputedStyle(s);
+  pen.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  s.style.width = `calc(${Math.ceil(pen.measureText(s.selectedOptions[0].text).width) + 6}px + .95em)`;
+}
+// One button per format. Its ribbon runs from the start of the evening to the format's end. Buttons and the closing line
+// are kept from one setup to the next, so focus and a drag in progress survive a change elsewhere.
+let lanes = null, dragging = false;
+function buildRibbons(st) {
+  if (!lanes) {
+    lanes = el('ul', { class: 'lanes' });
+    const rail = el('div', { class: 'rail' }, el('div', { class: 'ticks', 'aria-hidden': 'true' }), el('div', { class: 'after' }),
+      el('div', { id: 'close', class: 'close', role: 'slider', tabindex: '0', 'aria-label': 'Closing time, hours after the start', 'aria-valuemin': '0', 'aria-valuemax': '200' }, el('span')));
+    $('#ribbons').append(lanes, rail);
+    wireClose(rail.querySelector('#close'));
   }
-  const ranked = ok.slice().sort((a, b) => b.r.pBest - a.r.pBest);
-  const top = ranked[0];
-  // formats whose difference from the top one is within the margin of error count as equally good
-  const near = ranked.filter(x => top.r.pBest - x.r.pBest <= 2 * Math.hypot(top.r.seBest, x.r.seBest));
-  const pick = near.slice().sort((a, b) => a.f.minutes - b.f.minutes)[0];
-  const scope = st.hours !== null ? 'Of the formats that fit your time, ' : 'Of these, ';
-  let t = `In a knockout, your best player wins ${pct(ko.r.pBest)} of the time. `;
-  if (near.length === 1) {
-    t += top.f.key === 'ko' ? (st.hours !== null ? 'Within your time, nothing does better.' : '')
-      : `${scope}${top.f.say} does best: ${pct(top.r.pBest)}, with ${top.f.rounds} rounds instead of ${ko.f.rounds}.`;
-  } else {
-    const names = near.map(x => `${x.f.say} (${pct(x.r.pBest)})`);
-    const list = names.length === 2 ? names.join(' and ') : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1];
-    t += `${scope}${list} are about equally good: the differences are within the margin of error. The quickest of them is ${pick.f.say}, about ${hm(pick.f.minutes)}.`;
+  for (const [k, R] of rows) if (!lastFormats.some(f => f.key === k)) { R.li.remove(); rows.delete(k); }
+  let prev = null;
+  for (const f of lastFormats) {
+    let R = rows.get(f.key);
+    if (!R) {
+      const b = el('button', { type: 'button', class: 'lane ' + f.key, 'data-key': f.key },
+        el('span', { class: 'lname' }, el('strong'), el('span', { class: 'ltime' })),
+        el('span', { class: 'track', 'aria-hidden': 'true' }, el('span', { class: 'ribbon' }), el('span', { class: 'rosette' })),
+        el('span', { class: 'sr-only lsay' }));
+      b.addEventListener('click', () => {
+        const g = lastFormats.find(x => x.key === f.key); if (!g) return;
+        chosen = g.key; sixty = 0; schedTouched = false; settle(); setSchedule(g);
+      });
+      R = { li: el('li', {}, b), b };
+      rows.set(f.key, R);
+      if (prev) prev.after(R.li); else lanes.prepend(R.li);
+    }
+    R.f = f; prev = R.li;
+    R.b.querySelector('strong').textContent = f.name;
   }
-  $('#takeaway').textContent = t;
-  rows.forEach(R => { R.row.classList.toggle('pick', R.f.key === pick.f.key); });
-  suggestSchedule(pick.f);
+  layRibbons(st);
+}
+// Widths and the closing line: no rebuild, so it can follow a finger.
+function layRibbons(st) {
+  for (const { b, f } of rows.values()) {
+    const w = Math.min(1, f.minutes / axis);
+    const r = b.querySelector('.ribbon');
+    r.style.width = 100 * w + '%';
+    const slots = slotsNeeded(f.shape, st.tables);
+    r.style.setProperty('--slot', f.minutes <= axis && slots <= 80 ? 100 / slots + '%' : '100%');
+    b.classList.toggle('long', f.minutes > axis);
+    b.querySelector('.rosette').style.left = 100 * w + '%';
+    b.classList.toggle('nofit', !f.fits);
+    b.querySelector('.ltime').textContent = `${hm(f.minutes)}${f.fits ? '' : ', too long'}`;
+  }
+  const x = st.hours === null ? 1 : Math.min(1, st.hours * 60 / axis);
+  const t = $('#ribbons .ticks'), c = $('#close'), a = $('#ribbons .after'); t.textContent = '';
+  const ts = ticksFor(axis, innerWidth < 480 ? 5 : 7);
+  for (const m of ts) {
+    if (Math.abs(m / axis - x) < (innerWidth < 480 ? 0.1 : 0.05)) continue; // the closing line is there
+    const s = el('span', { text: m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)}½ h` : `${m / 60} h` }); if (m % 60 && m % 30) s.textContent = `${m} min`; s.style.left = 100 * m / axis + '%'; t.append(s); }
+  c.style.left = 100 * x + '%'; a.style.left = 100 * x + '%';
+  c.classList.toggle('open', st.hours === null); c.classList.toggle('right', x > 0.72); c.classList.toggle('lefty', x < 0.2);
+  c.setAttribute('aria-valuenow', st.hours === null ? '200' : String(st.hours));
+  c.setAttribute('aria-valuetext', st.hours === null ? 'no closing time' : hm(st.hours * 60));
+  c.firstChild.textContent = st.hours === null ? 'no closing time' : `closing time, ${hm(st.hours * 60)}`;
+}
+function setHours(h) {
+  inputs.hours.value = h === null ? '' : String(+h.toFixed(2));
+  lastState = { ...lastState, hours: h };
+  for (const f of lastFormats) f.fits = h === null || f.minutes <= h * 60;
+  layRibbons(lastState);
+}
+function wireClose(c) {
+    const step = () => (axis > 1440 ? 60 : axis > 600 ? 30 : axis < 60 ? 5 : 15);
+  const at = e => {
+    const r = $('#ribbons .rail').getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
+    const m = Math.round(x * axis / step()) * step();
+    return x > 1.0 ? null : Math.max(0, m) / 60;
+  };
+  c.addEventListener('pointerdown', e => { dragging = true; c.setPointerCapture(e.pointerId); c.classList.add('held'); e.preventDefault(); c.focus(); });
+  c.addEventListener('pointermove', e => { if (dragging) setHours(at(e)); });
+  const end = () => { if (dragging) { dragging = false; c.classList.remove('held'); now(); } };
+  c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+  c.addEventListener('keydown', e => {
+    const s = step() / 60, h = lastState.hours ?? axis / 60;
+    const to = { ArrowRight: h + s, ArrowUp: h + s, ArrowLeft: Math.max(0, h - s), ArrowDown: Math.max(0, h - s) }[e.key];
+    if (to === undefined) return;
+    e.preventDefault(); setHours(Math.min(200, to)); now();
+  });
 }
 
+const join = xs => (xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]);
+
+// What the results so far say: the rosettes, the advice, and the board.
+function settle() {
+  const st = lastState;
+  for (const { b, f } of rows.values()) {
+    const r = results.get(f.key);
+    b.querySelector('.rosette').textContent = r ? pct(r.pBest) : '';
+    b.querySelector('.lsay').textContent = r ? `, the best player wins ${pct(r.pBest)}` : '';
+  }
+  const all = lastFormats.length > 0 && lastFormats.every(f => results.has(f.key));
+  if (all) advise(st);
+  else if (!lastFormats.some(f => f.key === pick)) pick = null;
+  const cur = current();
+  for (const { b, f } of rows.values()) {
+    b.setAttribute('aria-pressed', String(!!cur && f.key === cur.key));
+    b.classList.toggle('pick', all && f.key === pick);
+  }
+  if (!all) $('#takeaway').textContent = 'Playing each format four thousand times…';
+  paint();
+}
+
+function advise(st) {
+  const got = lastFormats.map(f => ({ f, r: results.get(f.key) }));
+  const ko = got.find(x => x.f.key === 'ko');
+  const ranked = got.filter(x => x.f.fits).sort((a, b) => b.r.pBest - a.r.pBest);
+  if (!ranked.length) {
+    const quick = got.slice().sort((a, b) => a.f.minutes - b.f.minutes)[0];
+    pick = quick.f.key;
+    $('#takeaway').textContent = `Nothing here fits in ${hm(st.hours * 60)} on ${st.tables} table${st.tables === 1 ? '' : 's'}. The quickest, ${quick.f.say}, needs about ${hm(quick.f.minutes)}. More tables or shorter games would help.`;
+  } else {
+    const top = ranked[0];
+    // formats whose difference from the top one is within the margin of error count as equally good
+    const near = ranked.filter(x => top.r.pBest - x.r.pBest <= 2 * Math.hypot(top.r.seBest, x.r.seBest));
+    const best = near.slice().sort((a, b) => a.f.minutes - b.f.minutes)[0];
+    pick = best.f.key;
+    const within = st.hours !== null ? `In ${hm(st.hours * 60)}, ` : 'With no closing time, ';
+    let t = near.length === 1 ? `${within}${top.f.say} gives your best player the most: ${pct(top.r.pBest)}.`
+      : `${within}${join(near.map(x => `${x.f.say} (${pct(x.r.pBest)})`))} come out level: the gaps are within the margin of error. The quickest is ${best.f.say}, ${hm(best.f.minutes)}.`;
+    if (!near.some(x => x.f.key === 'ko')) t += ` A knockout gives ${pct(ko.r.pBest)}.`;
+    t += ` A name out of a hat: ${pct(1 / st.n)}.`;
+    $('#takeaway').textContent = t;
+  }
+  if (!schedTouched && !chosen) { const f = lastFormats.find(x => x.key === pick); if (f) setSchedule(f); }
+}
+
+// ---------- the honours board ----------
+const boardNames = st => Array.from({ length: st.n }, (_, i) => (st.names ? st.names[i] || `Player ${i + 1}` : PEOPLE[i]));
+const ordinal = k => k + (k % 100 > 10 && k % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][k % 10] || 'th');
+const firstYear = new Date().getFullYear() + 1;
+let painted = '';
+function paint() {
+  const st = lastState, f = current() || lastFormats[0], r = f && results.get(f.key);
+  const ol = $('#champions'), nm = boardNames(st);
+  if (!r) { // not played yet: the board stays up, dimmed
+    ol.classList.add('wet');
+    if (!ol.children.length) for (let i = 0; i < 60; i++) ol.append(el('li', {}, el('span', { class: 'y', text: String(firstYear + i) }), el('span', { class: 'w', text: '' })));
+    if (!painted) { $('#b-format').textContent = 'being painted'; $('#b-big').textContent = ''; $('#b-note').textContent = ''; }
+    return;
+  }
+  const list = page(r.winners, sixty), t = tally(list);
+  const key = [cacheKey(st, f), sixty, nm.join('\n')].join('|');
+  $('#b-format').textContent = `by ${f.name.replace(/^./, c => c.toLowerCase()).replace('swiss', 'Swiss')}${st.bestOf > 1 ? `, best of ${st.bestOf}` : ''}`;
+  const big = $('#b-big'); big.textContent = '';
+  big.append(el('strong', { text: pct(r.pBest) }), el('span', { text: ` ${nm[0]}, your best player, wins ${pct(r.pBest)} of 4,000 tournaments (±${Math.max(1, Math.round(200 * r.seBest))}). One of your top three wins ${pct(r.pTop3)}.` }));
+  if (key !== painted) {
+    painted = key; ol.textContent = ''; ol.classList.remove('wet');
+    list.forEach((w, i) => {
+      const li = el('li', { class: w === 0 ? 'gold' : '' }, el('span', { class: 'y', text: String(firstYear + sixty * 60 + i) }), el('span', { class: 'w', text: nm[w] }));
+      li.style.setProperty('--i', i);
+      if (w === 0) li.append(el('span', { class: 'sr-only', text: ' (best player)' }));
+      ol.append(li);
+    });
+  } else ol.classList.remove('wet');
+  const y0 = firstYear + sixty * 60;
+  let note = `${nm[0]} is up ${t.best === 0 ? 'nowhere' : t.best === 1 ? 'once' : `${t.best} times`} in these sixty years, beside ${t.names - (t.best ? 1 : 0)} other ${t.names - (t.best ? 1 : 0) === 1 ? 'name' : 'names'}.`;
+  if (t.worst >= 3) note += ` Unlikeliest champion: ${nm[t.worst]}, ${ordinal(t.worst + 1)} best of ${st.n}, in ${y0 + t.worstAt}.`;
+  note += ` ${describe(f, r, st)}`;
+  if (!st.names) note += ' The names are invented until you fill in the sheet below.';
+  $('#b-note').textContent = note;
+}
+function describe(f, r, st) {
+  const parts = [f.what];
+  if (f.fn === 'knockout') parts.push(`Every first-round loser plays only one ${unit(f, 1)}.`);
+  else parts.push(`Everyone gets at least ${r.minGames} ${unit(f, r.minGames)}.`);
+  parts.push(`${f.games} ${unit(f, f.games)}${f.fn === 'doubleElim' ? ' at most' : ''} in ${f.rounds} rounds: about ${hm(f.minutes)} on ${st.tables} table${st.tables === 1 ? '' : 's'}.`);
+  return parts.join(' ');
+}
 
 // ---------- Swiss rounds chart ----------
 // From the usual number of rounds up to 6 more.
@@ -250,30 +378,38 @@ function drawSwiss() {
 }
 
 // ---------- schedule ----------
-function names(n) {
-  let given = $('#names').value.split('\n').map(s => s.trim()).filter(Boolean);
-  if (!given.length && lastState && lastState.ratings) given = lastState.ratings.map((x, i) => x.name || `Player ${i + 1}`);
-  return Array.from({ length: n }, (_, i) => given[i] || `Player ${i + 1}`);
+const sheetNames = st => (st.names ? st.names.map((x, i) => x || `Player ${i + 1}`) : Array.from({ length: st.n }, (_, i) => `Player ${i + 1}`));
+// With names drawn from a hat, the sheet uses a random order, kept until you draw again or the players change.
+let hat = { key: '', order: [] };
+function drawn(st, list, again = false) {
+  const key = list.join('\n');
+  if (again || hat.key !== key) {
+    const o = list.slice();
+    for (let i = o.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [o[i], o[j]] = [o[j], o[i]]; }
+    hat = { key, order: o };
+  }
+  return hat.order;
 }
 let schedTouched = false;
-function suggestSchedule(f) {
-  if (schedTouched) return;
-  const map = { roundRobin: 'rr', knockout: 'ko', swiss: 'sw', doubleElim: 'de', groupsKnockout: 'gr' };
-  $('#sched-kind').value = map[f.fn] || 'rr';
-  renderSchedule();
-}
+const KIND = { roundRobin: 'rr', knockout: 'ko', swiss: 'sw', doubleElim: 'de', groupsKnockout: 'gr' };
+function setSchedule(f) { $('#sched-kind').value = KIND[f.fn] || 'rr'; renderSchedule(); }
 function renderSchedule() {
   const st = lastState; if (!st) return;
   const kind = $('#sched-kind').value, out = $('#schedule'); out.textContent = '';
-  const nm = names(st.n);
-  const f = lastFormats.find(x => ({ rr: 'roundRobin', ko: 'knockout', sw: 'swiss', de: 'doubleElim', gr: 'groupsKnockout' })[kind] === x.fn);
+  const fromHat = st.seeding === 'none';
+  const nm = fromHat ? drawn(st, sheetNames(st)) : sheetNames(st);
+  $('#hat').hidden = !fromHat;
+  const seeded = x => (fromHat ? x.slice() : x.map((t, i) => `${t} (${i + 1})`));
+  const how = (a, b) => (fromHat ? b : a);
+  const cur = current();
+  const f = cur && KIND[cur.fn] === kind ? cur : lastFormats.find(x => KIND[x.fn] === kind);
   const title = { rr: 'Round robin', ko: 'Knockout', sw: 'Swiss', de: 'Double elimination', gr: 'Groups, then knockout' }[kind];
   out.append(el('h3', { class: 'sched-title', text: `${title} · ${st.n} players · ${st.tables} table${st.tables === 1 ? '' : 's'}${st.bestOf > 1 ? ` · best of ${st.bestOf}` : ''}` }));
   if (f && !f.fits) out.append(el('p', { class: 'warn', text: `This takes about ${hm(f.minutes)}, more than the ${hm(st.hours * 60)} you have.` }));
   const unitPl = st.bestOf > 1 ? 'matches' : 'games';
   const waveNote = `With more ${unitPl} than tables, a round is played in waves: wave 2 starts when wave 1 is done.`;
   const sec = (h) => { const x = el('section', { class: 'round' }, el('h4', { text: h })); out.append(x); return x; };
-  const list = (parent, items) => { const ol = el('ol'); for (const t of items) ol.append(el('li', { text: t })); parent.append(ol); };
+  const list = (parent, items) => { const ol = el('ol'); for (const t of items) ol.append(el('li', {}, el('span', { text: t }), el('span', { class: 'blank', 'aria-hidden': 'true' }))); parent.append(ol); };
   const tableLabel = (k, total) => { const waves = Math.ceil(total / st.tables); return `${waves > 1 ? `wave ${Math.floor(k / st.tables) + 1}, ` : ''}table ${(k % st.tables) + 1}`; };
   // A knockout bracket for the given entrants in seed order (null = bye), as sections of numbered matches.
   function koSections(entrants, firstMatch) {
@@ -292,6 +428,35 @@ function renderSchedule() {
       slots = next; r++;
     }
   }
+  // Up to 32 entrants, a bracket to write on: one column per round, names where they are already known.
+  function bracket(entrants) {
+    let m = 1; while (m < entrants.length) m *= 2;
+    let slots = bracketOrder(m).map(k => (k <= entrants.length ? entrants[k - 1] : null));
+    const box = el('div', { class: 'bracket', tabindex: '0', role: 'group', 'aria-label': 'Bracket' });
+    const roundName = left => (left === 2 ? 'Final' : left === 4 ? 'Semi-finals' : left === 8 ? 'Quarter-finals' : `Last ${left}`);
+    while (slots.length > 1) {
+      const ol = el('ol'), next = [];
+      for (let k = 0; k < slots.length; k += 2) {
+        const a = slots[k], b = slots[k + 1], bye = a === null || b === null;
+        ol.append(el('li', bye ? { class: 'bye', 'aria-hidden': 'true' } : {}, el('div', {}, el('span', { text: a || '\u00a0' }), el('span', { text: b || '\u00a0' }))));
+        next.push(bye ? a || b : '');
+      }
+      box.append(el('section', {}, el('h4', { text: roundName(slots.length) }), ol));
+      slots = next;
+    }
+    box.append(el('section', { class: 'cup' }, el('h4', { text: 'Champion' }), el('ol', {}, el('li', {}, el('div', {}, el('span', { text: '\u00a0' }))))));
+    out.append(box);
+  }
+  // A grid to write points in: one row per player, one column per round.
+  function pointsGrid(rowsIn, rounds) {
+    const t = el('table', { class: 'grid-pts' }), tr = el('tr', {}, el('th', { text: 'Points' }));
+    for (let r = 1; r <= rounds; r++) tr.append(el('th', { text: String(r) }));
+    tr.append(el('th', { text: 'Total' })); t.append(el('thead', {}, tr));
+    const tb = el('tbody'); t.append(tb);
+    for (const x of rowsIn) { const row = el('tr', {}, el('th', { text: x, scope: 'row' })); for (let r = 0; r <= rounds; r++) row.append(el('td')); tb.append(row); }
+    out.append(el('div', { class: 'wide-box', tabindex: '0', role: 'group', 'aria-label': 'Points table' }, t));
+  }
+  const koDraw = (entrants, firstMatch) => (entrants.length <= 32 ? bracket(entrants) : koSections(entrants, firstMatch));
   if (kind === 'rr') {
     const sched = circleSchedule(st.n);
     if (sched[0].length > st.tables) out.append(el('p', { class: 'note', text: waveNote }));
@@ -303,20 +468,21 @@ function renderSchedule() {
       if (sitting.length) x.append(el('p', { class: 'note', text: `Sits out: ${sitting.join(', ')}` }));
     });
   } else if (kind === 'ko') {
-    out.append(el('p', { class: 'note', text: 'Players are seeded strongest first (by your ratings, or else in the order of your list); the number after a name is the seed. Top seeds get the byes.' }));
-    koSections(nm.map((x, i) => `${x} (${i + 1})`), 0);
+    out.append(el('p', { class: 'note', text: how('Players are seeded strongest first (by your ratings, or else in the order of your list); the number after a name is the seed. Top seeds get the byes.', 'The places in the bracket were drawn from a hat, byes included.') }));
+    koDraw(seeded(nm), 0);
   } else if (kind === 'sw') {
-    const order = nm.map((x, i) => `${x} (${i + 1})`);
+    const order = seeded(nm);
     const half = Math.floor(st.n / 2);
     const x = sec('Round 1');
     const items = [];
     for (let k = 0; k < half; k++) items.push(`${tableLabel(k, half)}: ${order[k]} – ${order[k + half]}`);
     list(x, items);
     if (st.n % 2) x.append(el('p', { class: 'note', text: `Bye (counts as a win): ${order[st.n - 1]}` }));
-    out.append(el('p', { class: 'note', text: `List your players strongest first, or in random order if you don't know. Later rounds depend on the results, so they can't be printed in advance. After each round: sort players by points (equal points: the order of your list). Pair the top half of each score group against its bottom half, first with first; if two players have met before, swap with the next player. An odd player out moves down to the next score group. With an odd number of players, the lowest-ranked player who hasn't had a bye gets one. Play ${f ? f.rounds : Math.ceil(Math.log2(st.n))} rounds; most points wins, ties broken by the sum of your opponents' points.` }));
+    out.append(el('p', { class: 'note', text: how('Players are listed strongest first (by your ratings, or else in the order of your list).', 'The order of the list was drawn from a hat; keep it for the whole tournament: ' + order.join(', ') + '.') + ` Later rounds depend on the results, so they can't be printed in advance. After each round: sort players by points (equal points: the order of your list). Pair the top half of each score group against its bottom half, first with first; if two players have met before, swap with the next player. An odd player out moves down to the next score group. With an odd number of players, the lowest player in the standings who hasn't had a bye gets one. Play ${f ? f.rounds : Math.ceil(Math.log2(st.n))} rounds; most points wins, ties broken by the sum of your opponents' points.` }));
+    pointsGrid(order, f ? f.rounds : Math.ceil(Math.log2(st.n)));
   } else if (kind === 'de') {
-    out.append(el('p', { class: 'note', text: 'Players are seeded strongest first (by your ratings, or else in the order of your list); the number after a name is the seed. Lose twice and you’re out: the loser of each winners’-bracket match moves to the losers’ bracket. Any match can start as soon as both its players are known, so the two brackets run side by side.' }));
-    const ms = deBracket(nm.map((x, i) => `${x} (${i + 1})`));
+    out.append(el('p', { class: 'note', text: how('Players are seeded strongest first (by your ratings, or else in the order of your list); the number after a name is the seed.', 'The places in the bracket were drawn from a hat.') + ' Lose twice and you’re out: the loser of each winners’-bracket match moves to the losers’ bracket. Any match can start as soon as both its players are known, so the two brackets run side by side.' }));
+    const ms = deBracket(seeded(nm));
     const groups = new Map();
     for (const mt of ms) {
       const h = mt.bracket === 'W' ? `Winners’ bracket, round ${mt.round}` : mt.bracket === 'L' ? `Losers’ bracket, round ${mt.round}` : 'Grand final';
@@ -328,8 +494,8 @@ function renderSchedule() {
     }
   } else if (kind === 'gr') {
     const G = Math.max(1, Math.round(st.n / 4)), letters = 'ABCDEFGHIJKLMNOP';
-    const groups = snakeGroups(nm.map((x, i) => `${x} (${i + 1})`), G);
-    out.append(el('p', { class: 'note', text: 'Players are spread over the groups by strength (by your ratings, or else in the order of your list): the strongest one in each group, then the next, so every group is about equally hard. Each group plays a round robin; the top two go through.' }));
+    const groups = snakeGroups(seeded(nm), G);
+    out.append(el('p', { class: 'note', text: how('Players are spread over the groups by strength (by your ratings, or else in the order of your list): the strongest one in each group, then the next, so every group is about equally hard.', 'The groups were drawn from a hat.') + ' Each group plays a round robin; the top two go through.' }));
     // group rounds, with tables numbered across all groups
     const per = groups.map(g => circleSchedule(g.length));
     const R = Math.max(...per.map(x => x.length));
@@ -344,7 +510,7 @@ function renderSchedule() {
     }
     const qual = [letters.slice(0, G).split('').map(c => `winner of group ${c}`), letters.slice(0, G).split('').map(c => `runner-up of group ${c}`)];
     const ko = crossDraw(qual, x => x.slice(-1));
-    koSections(ko, 0);
+    koDraw(ko, 0);
   } else {
     out.append(el('p', { class: 'note', text: 'This page doesn’t print group schedules yet. Run each group as a small round robin (choose "Round robin" with the group’s size), then a knockout for the top two of each group.' }));
   }
@@ -352,16 +518,21 @@ function renderSchedule() {
 
 // ---------- wiring ----------
 let timer = 0;
-function changed() {
+function now() {
   clearTimeout(timer);
-  timer = setTimeout(() => { results.clear(); const st = state(); writeHash(st); render(st); }, 200);
+  if (dragging) { timer = setTimeout(now, 200); return; } // the scale must not move under a finger
+  const st = state(); writeHash(st); render(st);
 }
+function changed() { clearTimeout(timer); timer = setTimeout(now, 200); }
 for (const inp of Object.values(inputs)) inp.addEventListener('input', changed);
-$('#names').addEventListener('input', renderSchedule);
-$('#ratings').addEventListener('input', changed);
+$('#sheet').addEventListener('input', changed);
 $('#sched-kind').addEventListener('change', () => { schedTouched = true; renderSchedule(); });
+$('#hat').addEventListener('click', () => { drawn(lastState, sheetNames(lastState), true); renderSchedule(); });
+$('#more').addEventListener('click', () => { sixty = (sixty + 1) % 66; paint(); });
 $('#print').addEventListener('click', () => window.print());
+addEventListener('hashchange', () => { readHash(); now(); });
 readHash();
 render(state());
+if (document.fonts) document.fonts.ready.then(() => document.querySelectorAll('.say select').forEach(fitSelect));
 let lastW = 0;
-addEventListener('resize', () => { const w = $('#swiss-chart').clientWidth; if (Math.abs(w - lastW) > 40) { lastW = w; drawSwiss(); } });
+addEventListener('resize', () => { const w = $('#swiss-chart').clientWidth; if (Math.abs(w - lastW) > 40) { lastW = w; drawSwiss(); layRibbons(lastState); } });

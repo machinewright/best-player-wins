@@ -401,10 +401,11 @@ export function evaluate(format, n, opts, { sigma, field = null, drawRate = 0, r
   const game = matchOf(makeGame(s, nuForDrawRate(drawRate), rand), bestOf);
   opts = { ...opts, field: s };
   const winCount = new Array(n).fill(0);
+  const winners = new Uint16Array(runs); // the champion of each tournament, in order
   let minGames = Infinity, sumGames = 0, rounds = 0;
   for (let t = 0; t < runs; t++) {
     const r = format(n, game, rand, opts);
-    winCount[r.winner]++;
+    winCount[r.winner]++; winners[t] = r.winner;
     minGames = Math.min(minGames, ...r.games);
     sumGames += r.games.reduce((a, b) => a + b, 0) / n;
     rounds = Math.max(rounds, r.rounds);
@@ -414,7 +415,7 @@ export function evaluate(format, n, opts, { sigma, field = null, drawRate = 0, r
   return {
     pBest: p[0], seBest: se(p[0]),
     pTop2: p[0] + (p[1] || 0), pTop3: p[0] + (p[1] || 0) + (p[2] || 0),
-    winDist: p, minGames, avgGames: sumGames / runs, rounds,
+    winDist: p, winners, minGames, avgGames: sumGames / runs, rounds,
   };
 }
 
